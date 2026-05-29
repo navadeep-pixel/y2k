@@ -1,0 +1,68 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // 1. Users Collection
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['uid', 'email']) &&
+               data.uid == request.auth.uid &&
+               data.email is string && data.email.size() <= 256;
+      }
+
+      allow get: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) &&
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL']);
+    }
+
+    // 2. Products Collection (Read-only for public)
+    match /products/{productId} {
+      allow list, get: if true;
+    }
+
+    // 3. Reviews Collection
+    match /reviews/{reviewId} {
+      function isValidReview(data) {
+        return data.keys().hasAll(['productId', 'userId', 'rating', 'comment']) &&
+               data.userId == request.auth.uid &&
+               data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+               data.comment is string && data.comment.size() <= 1000;
+      }
+
+      allow list, get: if true;
+      allow create: if isSignedIn() && isValidReview(request.resource.data);
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // 4. Carts Collection
+    match /carts/{userId} {
+      function isValidCart(data) {
+        return data.keys().hasAll(['userId', 'items']) &&
+               data.userId == request.auth.uid &&
+               data.items is list;
+      }
+
+      allow get: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidCart(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+  }
+}
